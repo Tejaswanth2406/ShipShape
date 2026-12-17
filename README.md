@@ -708,10 +708,4 @@ GITAM University
 
 ---
 
-## License
-
-Add the appropriate license information here if the repository includes a license file.
-
----
-
 **ShipShape — Bringing services, releases, and incidents together.**
