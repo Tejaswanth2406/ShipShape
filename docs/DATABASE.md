@@ -32,6 +32,78 @@ Indexes:
 - Compound index on `{ status: 1, createdAt: -1, _id: -1 }` for filtered,
   newest-first service listing.
 
-Service deletion currently does not check release or incident references because
-those models are not implemented yet. Add reference checks in the service layer
-before those dependent modules are introduced.
+Service deletion is rejected with `409 Conflict` when a Release references that
+service. Releases are not cascade-deleted.
+
+## Release
+
+The `releases` collection uses the `Release` Mongoose model. `service` is a
+required reference to `Service`; `createdBy` is a required reference to `User`.
+Service, Release, and User documents have Mongoose timestamps.
+
+| Field | Type | Constraints |
+| --- | --- | --- |
+| `service` | ObjectId | Required reference to `Service` |
+| `version` | String | Required, trimmed, 1–100 characters |
+| `description` | String | Optional, trimmed, maximum 2,000 characters |
+| `status` | String | `draft`, `in_progress`, `ready`, `blocked`, `deployed`, or `cancelled`; defaults to `draft` |
+| `createdBy` | ObjectId | Required reference to `User` |
+| `checklist` | Embedded documents | See Checklist item below |
+| `blockers` | Embedded documents | See Blocker below |
+| `readiness` | Embedded document | Score, readiness status, evaluation time, and summary |
+| `createdAt`, `updatedAt` | Date | Automatically maintained timestamps |
+
+Indexes:
+
+- Unique compound index on `{ service: 1, version: 1 }` prevents duplicate
+  versions for one service.
+- Compound index on `{ status: 1, createdAt: -1, _id: -1 }` supports status
+  filtering and stable newest-first pagination.
+- Compound index on `{ service: 1, createdAt: -1 }` supports service filtering.
+
+### Embedded checklist item
+
+Checklist items are stored inside their Release and are not separate
+collections. They have Mongoose-generated `_id` values and contain:
+
+- `title`: required, trimmed, 1–200 characters.
+- `description`: optional, trimmed, up to 1,000 characters.
+- `required`: boolean, defaults to `true`.
+- `status`: `pending`, `passed`, or `failed`; defaults to `pending`.
+- `notes`: optional, trimmed, up to 1,000 characters.
+- `updatedBy`: optional reference to `User`, assigned by the server.
+- `updatedAt`: date, maintained by the server.
+
+### Embedded blocker
+
+Blockers are stored inside their Release. They have Mongoose-generated `_id`
+values and contain:
+
+- `title`: required, trimmed, 1–200 characters.
+- `description`: optional, trimmed, up to 1,000 characters.
+- `severity`: required `low`, `medium`, `high`, or `critical`.
+- `status`: `open` or `resolved`; defaults to `open`.
+- `createdBy`: required reference to `User`, assigned by the server.
+- `resolvedBy` and `resolvedAt`: set by the server when resolved.
+
+### Readiness and lifecycle
+
+Readiness is stored separately from lifecycle `status` and is recalculated on
+checklist/blocker changes and explicit evaluation. Its score is
+`round(passed checks / total checks * 100)`; an empty checklist scores zero and
+is not ready. Every required check must pass and there must be no open critical
+blocker. Optional checks and non-critical blockers do not independently block
+readiness.
+
+Lifecycle transitions are controlled in the service layer:
+
+- `draft` → `in_progress` or `cancelled`
+- `in_progress` → `ready`, `blocked`, or `cancelled`
+- `blocked` → `in_progress` or `cancelled`
+- `ready` → `deployed`, `in_progress`, or `cancelled`
+- `deployed` and `cancelled` are terminal
+
+The `ready` transition requires passing readiness conditions. If checklist or
+blocker changes invalidate readiness while a Release is in `ready`, the service
+layer returns its lifecycle status to `in_progress`. Service deletion checks
+for Release references and returns a conflict rather than cascading.

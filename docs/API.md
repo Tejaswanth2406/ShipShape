@@ -242,8 +242,250 @@ Admin only. Deletes the service and returns the deleted service in
 `Service deleted successfully`.
 
 Status codes: `200` deleted, `400` invalid ObjectId, `401` missing or invalid
-token, `403` member role, `404` service not found.
+token, `403` member role, `404` service not found, `409` service has associated
+releases.
 
-**Temporary limitation:** deletion does not yet check for release or incident
-references because those modules and models do not exist. Add those checks
-before enabling dependent modules; no nonexistent collections are queried.
+Service deletion returns `409` when any release references the service. Releases
+are not cascade-deleted.
+
+## Releases
+
+Every release endpoint requires `Authorization: Bearer <accessToken>`.
+Authenticated users can view and create releases. Only the release creator or an
+admin can update descriptive fields, checklist items, blockers, evaluate
+readiness, or transition lifecycle status.
+
+Release responses use `data.release` and include `id`, `service`, `version`,
+optional `description`, lifecycle `status`, `createdBy`, `checklist`, `blockers`,
+`readiness`, `createdAt`, and `updatedAt`. Embedded checklist and blocker items
+have their own `id` values. Creator and updater references are set by the
+server, not accepted from request bodies.
+
+Example `data.release`:
+
+```json
+{
+  "id": "release-id",
+  "service": "service-id",
+  "version": "2.4.0",
+  "description": "Quarterly platform release",
+  "status": "in_progress",
+  "createdBy": "user-id",
+  "checklist": [
+    {
+      "id": "check-id",
+      "title": "Run integration tests",
+      "required": true,
+      "status": "passed",
+      "updatedBy": "user-id",
+      "updatedAt": "2026-12-17T00:00:00.000Z"
+    }
+  ],
+  "blockers": [],
+  "readiness": {
+    "score": 100,
+    "isReady": true,
+    "status": "ready",
+    "evaluatedAt": "2026-12-17T00:00:00.000Z",
+    "summary": {
+      "totalChecks": 1,
+      "passedChecks": 1,
+      "pendingChecks": 0,
+      "failedChecks": 0,
+      "openBlockers": 0,
+      "criticalBlockers": 0,
+      "requiredChecks": 1,
+      "incompleteRequiredChecks": 0,
+      "failedRequiredChecks": 0
+    }
+  },
+  "createdAt": "2026-12-17T00:00:00.000Z",
+  "updatedAt": "2026-12-17T00:00:00.000Z"
+}
+```
+
+### `POST /api/v1/releases`
+
+Creates a release in `draft` status. `service` must be a valid existing Service
+ObjectId. `version` is required (1–100 characters); `description` is optional
+(up to 2,000 characters). The service and creator cannot be changed through
+this request.
+
+Request:
+
+```json
+{
+  "service": "service-id",
+  "version": "2.4.0",
+  "description": "Quarterly platform release"
+}
+```
+
+Response (`201 Created`) includes a release with empty `checklist` and
+`blockers`, `status: "draft"`, and initial readiness score `0`.
+
+Status codes: `201` created, `400` invalid body or service ObjectId, `401`
+missing/invalid token, `404` service not found, `409` version already exists
+for this service.
+
+### `GET /api/v1/releases`
+
+Returns paginated releases, newest first. Query parameters:
+
+| Parameter | Default | Rules |
+| --- | --- | --- |
+| `page` | `1` | Integer from 1 to 100,000 |
+| `limit` | `20` | Integer from 1 to 100 |
+| `service` | — | Service ObjectId |
+| `status` | — | `draft`, `in_progress`, `ready`, `blocked`, `deployed`, or `cancelled` |
+| `search` | — | 1–100 characters; case-insensitive match against version and description |
+
+Example: `GET /api/v1/releases?service=service-id&status=in_progress&page=1&limit=20`
+
+Response (`200 OK`) contains `data.releases` and `data.pagination` with `page`,
+`limit`, `total`, `totalPages`, `hasNextPage`, and `hasPreviousPage`.
+Each entry in `data.releases` uses the `data.release` shape above.
+
+Status codes: `200` success, `400` invalid query, `401` missing/invalid token.
+
+### `GET /api/v1/releases/:id`
+
+Returns a release and its embedded checklist, blockers, and readiness data.
+Response (`200 OK`) uses the standard success envelope with `data.release`.
+
+Status codes: `200` success, `400` invalid ObjectId, `401` missing/invalid
+token, `404` release not found.
+
+### `PATCH /api/v1/releases/:id`
+
+Updates descriptive fields only: `version` and/or `description`. At least one
+field is required. `service`, lifecycle `status`, `createdBy`, `readiness`,
+`checklist`, `blockers`, and unknown fields are rejected.
+
+Request:
+
+```json
+{
+  "version": "2.4.1",
+  "description": "Updated release notes"
+}
+```
+
+Response (`200 OK`) returns the updated `data.release`.
+
+Status codes: `200` updated, `400` invalid/protected fields or ObjectId, `401`
+missing/invalid token, `403` not creator/admin, `404` release not found, `409`
+duplicate version for the service or terminal release.
+
+### `POST /api/v1/releases/:id/checklist`
+
+Adds a checklist item. New items start `pending`; `required` defaults to
+`true`. Request fields: required `title` (1–200 characters), optional
+`description` (up to 1,000 characters), and optional boolean `required`.
+
+```json
+{
+  "title": "Run integration tests",
+  "description": "Verify all supported database versions",
+  "required": true
+}
+```
+
+Response (`201 Created`) returns the updated `data.release`. Readiness is
+recalculated.
+
+### `PATCH /api/v1/releases/:id/checklist/:itemId`
+
+Updates one or more of `title`, `description`, `required`, `status` (`pending`,
+`passed`, `failed`), and `notes` (up to 1,000 characters). `updatedBy` and
+`updatedAt` are server-managed. Readiness is recalculated.
+
+Response (`200 OK`) returns the updated `data.release`.
+
+### `DELETE /api/v1/releases/:id/checklist/:itemId`
+
+Removes the checklist item and recalculates readiness. Response (`200 OK`)
+returns the updated `data.release`.
+
+Checklist status codes: `200`/`201` success, `400` invalid body or ObjectId,
+`401` missing/invalid token, `403` not creator/admin, `404` release/item not
+found, `409` release is deployed or cancelled.
+
+### `POST /api/v1/releases/:id/blockers`
+
+Adds an open blocker. Request requires `title` (1–200 characters) and
+`severity` (`low`, `medium`, `high`, or `critical`); `description` is optional
+(up to 1,000 characters). `status`, `createdBy`, `resolvedBy`, and resolution
+time are server-managed.
+
+```json
+{
+  "title": "Payment provider outage",
+  "description": "Provider status is degraded",
+  "severity": "critical"
+}
+```
+
+Response (`201 Created`) returns the updated `data.release`. Readiness is
+recalculated.
+
+### `PATCH /api/v1/releases/:id/blockers/:blockerId/resolve`
+
+Resolves an open blocker. No body is required. The server records `resolvedBy`
+and `resolvedAt`, then recalculates readiness. Response (`200 OK`) returns the
+updated `data.release`; already-resolved blockers return `409`.
+
+Blocker status codes: `200`/`201` success, `400` invalid body or ObjectId, `401`
+missing/invalid token, `403` not creator/admin, `404` release/blocker not found,
+`409` blocker already resolved or release is terminal.
+
+### `POST /api/v1/releases/:id/evaluate`
+
+Explicitly evaluates and persists readiness. No body is required. Response
+(`200 OK`) returns the updated `data.release`. Checklist/blocker changes also
+trigger recalculation. If a change invalidates readiness while a release is in
+`ready`, its lifecycle status returns to `in_progress`; it must pass readiness
+again before it can become ready or deploy.
+
+Status codes: `200` success, `400` invalid body or ObjectId, `401`
+missing/invalid token, `403` not creator/admin, `404` release not found, `409`
+release is deployed or cancelled.
+
+### `POST /api/v1/releases/:id/transition`
+
+Requests a lifecycle transition. Lifecycle status cannot be set via the
+descriptive update endpoint.
+
+Request:
+
+```json
+{
+  "status": "in_progress"
+}
+```
+
+Allowed transitions:
+
+- `draft` → `in_progress`, `cancelled`
+- `in_progress` → `ready`, `blocked`, `cancelled`
+- `blocked` → `in_progress`, `cancelled`
+- `ready` → `deployed`, `in_progress`, `cancelled`
+- `deployed` and `cancelled` are terminal
+
+Transitioning to `ready` requires `readiness.isReady: true`; deploying also
+requires the release to be in `ready` and still satisfy readiness conditions.
+Response (`200 OK`) returns the updated `data.release`.
+
+Status codes: `200` transitioned, `400` invalid body or ObjectId, `401`
+missing/invalid token, `403` not creator/admin, `404` release not found, `409`
+invalid transition, unmet readiness conditions, or terminal release.
+
+### Readiness rules
+
+The score is `round(passed checklist items / total checklist items * 100)`; an
+empty checklist scores `0` and is not ready. All required checks must be
+`passed`, and no unresolved critical blocker may exist. Optional pending or
+failed checks and non-critical open blockers do not independently prevent
+readiness. Required failures or open critical blockers produce a blocked
+readiness result regardless of score. A readiness score by itself never
+authorizes deployment.
