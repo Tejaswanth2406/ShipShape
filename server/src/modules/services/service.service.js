@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import Service from './service.model.js';
 import Release from '../releases/release.model.js';
+import Incident from '../incidents/incident.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 
 function createSlug(name) {
@@ -117,6 +118,11 @@ export async function updateService(id, changes) {
 export async function deleteService(id) {
   const service = await Service.findById(id);
   if (!service) return null;
+
+  const hasIncidents = await Incident.exists({ service: service._id });
+  if (hasIncidents) {
+    throw new ApiError(409, 'Cannot delete a service that has associated incidents');
+  }
 
   const hasReleases = await Release.exists({ service: service._id });
   if (hasReleases) {
