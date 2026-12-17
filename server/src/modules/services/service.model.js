@@ -54,6 +54,11 @@ const serviceSchema = new mongoose.Schema({
     default: 'active',
     required: true,
   },
+  isArchived: {
+    type: Boolean,
+    default: false,
+    required: true,
+  },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',

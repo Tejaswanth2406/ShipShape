@@ -97,6 +97,76 @@ No request body or authentication header is required. Returns `200 OK` with
 endpoint; clients must dispose of the token locally. The token remains usable
 until it expires.
 
+### Local first-account setup
+
+Public registration is enabled at the API and through the **Create one** option
+on the login screen. Registration creates a `member`; it ignores any
+client-supplied `role`. A member account is sufficient to sign in and use the
+authenticated workspace. There are no default credentials.
+
+The server requires `MONGODB_URI`, `CLIENT_URL`, `JWT_SECRET`, and
+`JWT_EXPIRES_IN` in the root environment configuration. Set a strong secret
+locally; do not commit `.env` or paste credentials into source code, shell
+commands, or logs.
+
+From the repository root, start both applications with:
+
+```powershell
+npm run dev
+```
+
+In PowerShell, create a member account without putting the password in command
+history or printing the returned access token:
+
+```powershell
+$accountName = Read-Host "Name"
+$accountEmail = Read-Host "Email"
+$securePassword = Read-Host "Password" -AsSecureString
+$passwordPointer = [IntPtr]::Zero
+try {
+  $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+  $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+  $payload = @{ name = $accountName; email = $accountEmail; password = $password } | ConvertTo-Json
+  $registration = Invoke-RestMethod `
+    -Uri "http://localhost:5000/api/v1/auth/register" `
+    -Method Post `
+    -ContentType "application/json" `
+    -Body $payload
+  $registration.data.user | Select-Object id, name, email, role
+} finally {
+  if ($passwordPointer -ne [IntPtr]::Zero) {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+  }
+  $password = $null
+  $payload = $null
+  $registration = $null
+  Remove-Variable securePassword -ErrorAction SilentlyContinue
+}
+```
+
+The password is converted to a normal string in process memory only to create
+the HTTPS/HTTP request body; use this local example only against a trusted
+development API. The API hashes it before storage. Duplicate email addresses
+are rejected with `409`.
+
+Alternatively, open `http://localhost:5173/login`, choose **Create one**, and
+submit the name, email, and password in the form. Successful registration
+returns the safe member profile and access token, and signs the user into the
+workspace. The client stores the JWT in `localStorage` and attaches it as a
+bearer token.
+Refresh the page to verify session restoration through `GET /api/v1/auth/me`;
+the authenticated profile and protected workspace should remain available.
+Use the profile menu's **Sign out** action to clear the client-side token.
+Logout does not revoke a stateless JWT; it remains valid until its configured
+expiry.
+
+An administrator is not required for initial login. If an admin account is
+specifically needed, the existing `npm run seed:admin --workspace=server`
+command creates one from `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`
+environment variables, hashes the password through the User model, and fails
+on duplicate email rather than promoting or overwriting an account. Do not put
+those values in a command line or commit them.
+
 ## Services
 
 All service endpoints require `Authorization: Bearer <accessToken>` before
@@ -104,10 +174,10 @@ service data is returned or mutated. Any authenticated member or admin can list,
 view, create, and update services. Deleting services requires the `admin` role.
 
 Service responses contain `id`, `name`, `slug`, optional `description`,
-`repositoryUrl`, and `owner`, `status`, `createdBy`, `createdAt`, and
-`updatedAt`. `owner` is a validated plain-text team/owner label, not an account
-identity. The API derives `createdBy` from the authenticated user; it does not
-accept creator IDs or client-generated slugs.
+`repositoryUrl`, and `owner`, `status`, `isArchived`, `createdBy`, `createdAt`,
+and `updatedAt`. `owner` is a validated plain-text team/owner label, not an
+account identity. The API derives `createdBy` from the authenticated user; it
+does not accept creator IDs or client-generated slugs.
 
 ### `GET /api/v1/services`
 
@@ -118,9 +188,13 @@ Returns a paginated list, newest first. Query parameters:
 | `page` | `1` | Integer from 1 to 100,000 |
 | `limit` | `20` | Integer from 1 to 100 |
 | `search` | — | 1–100 characters; case-insensitive match against name and description |
-| `status` | — | `active` or `archived` |
+| `status` | — | `active` or `archived`; explicitly requesting `archived` includes archived services |
 
 Example: `GET /api/v1/services?page=1&limit=20&search=payments&status=active`
+
+Without `status=archived`, archived services are excluded. Existing service
+documents without an `isArchived` value are treated as not archived for
+backwards compatibility.
 
 Response (`200 OK`):
 
@@ -138,6 +212,7 @@ Response (`200 OK`):
         "repositoryUrl": "https://github.com/example/payments",
         "owner": "Platform Team",
         "status": "active",
+        "isArchived": false,
         "createdBy": "user-id",
         "createdAt": "2026-12-17T00:00:00.000Z",
         "updatedAt": "2026-12-17T00:00:00.000Z"
@@ -162,7 +237,8 @@ Status codes: `200` success, `400` invalid query, `401` missing or invalid token
 Creates a service. `name` is required (2–120 characters). Optional fields:
 `description` (up to 2,000 characters), `repositoryUrl` (HTTP/HTTPS URL without
 embedded credentials), `owner` (up to 120 characters), and `status` (`active`
-or `archived`, default `active`).
+or `archived`, default `active`). Creating with `status: "archived"` also sets
+`isArchived: true`.
 
 Request:
 
@@ -190,6 +266,7 @@ Response (`201 Created`):
       "repositoryUrl": "https://github.com/example/payments",
       "owner": "Platform Team",
       "status": "active",
+      "isArchived": false,
       "createdBy": "user-id",
       "createdAt": "2026-12-17T00:00:00.000Z",
       "updatedAt": "2026-12-17T00:00:00.000Z"
@@ -217,6 +294,8 @@ token, `404` service not found.
 
 Updates one or more of `name`, `description`, `repositoryUrl`, `owner`, and
 `status`. At least one field is required. A changed name regenerates the slug.
+Setting `status` to `archived` sets `isArchived: true`; archived services cannot
+be updated or reactivated.
 Protected and unknown fields (including `createdBy`, `role`, `slug`, `_id`, and
 `__v`) are rejected.
 
@@ -233,20 +312,22 @@ Response (`200 OK`) uses the same `data.service` structure as service creation,
 with the message `Service updated successfully`.
 
 Status codes: `200` updated, `400` invalid body/ObjectId or protected field,
-`401` missing or invalid token, `404` service not found, `409` slug collision.
+`401` missing or invalid token, `404` service not found, `409` slug collision
+or service already archived.
 
 ### `DELETE /api/v1/services/:id`
 
-Admin only. Deletes the service and returns the deleted service in
-`data.service` using the same service fields, with the message
-`Service deleted successfully`.
+Admin only. Archives the service without deleting its MongoDB document. The
+response includes the retained service in `data.service`, with
+`status: "archived"`, `isArchived: true`, and the message
+`Service archived successfully`. Existing releases, incidents, and activity
+references are preserved. The service remains available by ID and in an
+explicit `status=archived` list; it is omitted from normal service listings.
+New releases and incidents cannot be created for archived services.
 
-Status codes: `200` deleted, `400` invalid ObjectId, `401` missing or invalid
-token, `403` member role, `404` service not found, `409` service has associated
-releases or incidents.
-
-Service deletion returns `409` when any release or incident references the
-service. Related records are not cascade-deleted.
+Status codes: `200` archived, `400` invalid ObjectId, `401` missing or invalid
+token, `403` member role, `404` service not found, `409` service is already
+archived.
 
 ## Releases
 
@@ -325,8 +406,8 @@ Response (`201 Created`) includes a release with empty `checklist` and
 `blockers`, `status: "draft"`, and initial readiness score `0`.
 
 Status codes: `201` created, `400` invalid body or service ObjectId, `401`
-missing/invalid token, `404` service not found, `409` version already exists
-for this service.
+missing/invalid token, `404` service not found, `409` service is archived or
+version already exists for this service.
 
 ### `GET /api/v1/releases`
 
@@ -563,7 +644,7 @@ Response: `201 Created` with the incident under `data.incident`.
 
 Status codes: `201` created, `400` invalid fields or release/service mismatch,
 `401` missing/invalid token, `404` service, release, or assignee not found,
-`409` generated incident number collision.
+`409` service is archived or generated incident number collision.
 
 ### `GET /api/v1/incidents`
 
@@ -786,11 +867,12 @@ those routes return `404`.
 
 ### Event catalog
 
-The server records these actions after successful operations:
+The server attempts to record these actions after successful operations.
+Activity writes are best-effort; see the failure semantics below.
 
 - Authentication: `auth.registered`, `auth.logged_in`
-- Services: `service.created`, `service.updated`, `service.archived`,
-  `service.deleted`
+- Services: `service.created`, `service.updated`, `service.archived`;
+  `service.deleted` is retained for historical records
 - Releases: `release.created`, `release.updated`,
   `release.checklist_updated`, `release.evaluated`,
   `release.status_changed`, `release.deployed`
@@ -812,6 +894,6 @@ direct database access can still alter records unless separate database-level
 controls are configured.
 
 Business mutations and their activity inserts are separate MongoDB writes and
-are not transactionally atomic in the current deployment configuration. An
-activity-write failure is surfaced; the preceding business write may already
-have succeeded.
+are not transactionally atomic in the current deployment configuration. Domain
+operations take priority: if an activity write fails, the operation still
+succeeds and the failure is logged. Its timeline entry may be missing.

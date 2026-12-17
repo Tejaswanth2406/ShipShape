@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import request from 'supertest';
 import mongoose from 'mongoose';
@@ -13,7 +14,10 @@ import { createApp } from '../src/app.js';
 import { createAccessToken } from '../src/utils/accessToken.js';
 import Activity from '../src/modules/activity/activity.model.js';
 import { ActivityActions as Actions, ActivityEntityTypes as Entities } from '../src/modules/activity/activity.constants.js';
-import { recordActivity } from '../src/modules/activity/activity.service.js';
+import {
+  recordActivity,
+  recordActivityBestEffort,
+} from '../src/modules/activity/activity.service.js';
 import Incident from '../src/modules/incidents/incident.model.js';
 import Release from '../src/modules/releases/release.model.js';
 import Service from '../src/modules/services/service.model.js';
@@ -150,6 +154,38 @@ describe('Activity model and recording service', () => {
     expect(activity.createdAt).toBeInstanceOf(Date);
   });
 
+  it('keeps a successful domain change when recording activity fails', async () => {
+    const createActivity = vi.spyOn(Activity, 'create')
+      .mockRejectedValueOnce(new Error('activity storage unavailable'));
+
+    try {
+      const response = await createService();
+      expect(response.status).toBe(201);
+      expect(await Service.exists({ name: 'Activity Service' })).toBeTruthy();
+      expect(await Activity.countDocuments({ action: Actions.SERVICE_CREATED })).toBe(0);
+    } finally {
+      createActivity.mockRestore();
+    }
+  });
+
+  it('returns a failed result when best-effort activity storage rejects the event', async () => {
+    const createActivity = vi.spyOn(Activity, 'create')
+      .mockRejectedValueOnce(new Error('activity storage unavailable'));
+
+    try {
+      await expect(recordActivityBestEffort({
+        actorId: member._id.toString(),
+        action: Actions.SERVICE_CREATED,
+        entityType: Entities.SERVICE,
+        entityId: new mongoose.Types.ObjectId().toString(),
+        entityName: 'Activity Service',
+        description: 'Service created',
+      })).resolves.toBe(false);
+    } finally {
+      createActivity.mockRestore();
+    }
+  });
+
   it('prevents normal Mongoose updates to existing audit fields', async () => {
     const activity = await seedActivity();
     const originalCreatedAt = activity.createdAt;
@@ -270,7 +306,7 @@ describe('Activity event integration', () => {
     expect(activities.every(({ metadata }) => !Object.hasOwn(metadata, 'email'))).toBe(true);
   });
 
-  it('records service creation, updates, archiving, and deletion with authenticated actors', async () => {
+  it('records service creation, updates, and archiving with authenticated actors', async () => {
     const created = await createService();
     expect(created.status).toBe(201);
     const serviceId = created.body.data.service.id;
@@ -282,22 +318,15 @@ describe('Activity event integration', () => {
     expect(update.status).toBe(200);
 
     const archive = await request(app)
-      .patch(`/api/v1/services/${serviceId}`)
-      .set(auth())
-      .send({ status: 'archived' });
-    expect(archive.status).toBe(200);
-
-    const deletion = await request(app)
       .delete(`/api/v1/services/${serviceId}`)
       .set(auth(adminToken));
-    expect(deletion.status).toBe(200);
+    expect(archive.status).toBe(200);
 
     const events = await Activity.find({ entityId: serviceId }).sort({ createdAt: 1 });
     expect(events.map(({ action }) => action)).toEqual([
       Actions.SERVICE_CREATED,
       Actions.SERVICE_UPDATED,
       Actions.SERVICE_ARCHIVED,
-      Actions.SERVICE_DELETED,
     ]);
     expect(events.every(({ actor }) => actor.toString() === member._id.toString()
       || actor.toString() === admin._id.toString())).toBe(true);

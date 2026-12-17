@@ -28,14 +28,15 @@ sanitizes metadata with action-specific allowlists before inserting an
 `Activity` document.
 
 The Activity module exposes authenticated, read-only list and detail routes.
-It has no public creation, update, or deletion routes. Future modules should
-add an event to `activity.constants.js`, define its metadata allowlist, and call
-`recordActivity` from the module's business service only after persistence
-succeeds. Do not write Activity documents from controllers or copy credentials,
-tokens, secrets, free-text investigation notes, or resolution details into
-metadata.
+It has no public creation, update, or deletion routes. Future modules should add an event to `activity.constants.js`, define its
+metadata allowlist, and call `recordActivityBestEffort` from the module's
+business service only after persistence succeeds. Do not write Activity
+documents from controllers or copy credentials, tokens, secrets, free-text
+investigation notes, or resolution details into metadata.
 
-Domain writes and activity inserts are currently separate MongoDB writes; the
+Domain writes and activity inserts are separate MongoDB writes. Domain
+operations take priority: activity failures are logged but do not roll back or
+fail a successful domain operation, so a timeline entry may be missing. The
 application does not claim transaction-level atomicity or cryptographic
 tamper-proofing. Database administrators with direct database access can still
 alter activity records.

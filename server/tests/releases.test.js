@@ -149,6 +149,20 @@ describe('releases API', () => {
     expect(response.status).toBe(401);
   });
 
+  it('rejects release creation for services with archived status', async () => {
+    const archivedService = await Service.create({
+      name: 'Release Archived Service',
+      slug: 'release-archived-service',
+      status: 'archived',
+      createdBy: creator._id,
+    });
+
+    const response = await createRelease({ service: archivedService._id.toString() });
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toBe('Cannot create a release for an archived service');
+  });
+
   it('rejects malformed or nonexistent service references', async () => {
     const malformed = await createRelease({ service: 'not-an-object-id' });
     const missing = await createRelease({
@@ -578,7 +592,7 @@ describe('releases API', () => {
     expect(modified.status).toBe(409);
   });
 
-  it('prevents deletion of a service referenced by a release', async () => {
+  it('archives a service referenced by a release without removing the reference', async () => {
     const service = await Service.create({
       name: 'Release Protected Service',
       slug: 'release-protected-service',
@@ -590,10 +604,9 @@ describe('releases API', () => {
       .delete(`/api/v1/services/${service._id}`)
       .set(auth(adminToken));
 
-    expect(response.status).toBe(409);
-    expect(response.body.message).toBe(
-      'Cannot delete a service that has associated releases',
-    );
+    expect(response.status).toBe(200);
+    expect(response.body.data.service.isArchived).toBe(true);
     await expect(Service.exists({ _id: service._id })).resolves.toBeTruthy();
+    await expect(Release.exists({ service: service._id })).resolves.toBeTruthy();
   });
 });

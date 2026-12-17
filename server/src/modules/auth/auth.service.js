@@ -4,7 +4,7 @@ import User from '../users/user.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { createAccessToken } from '../../utils/accessToken.js';
 import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
-import { recordActivity } from '../activity/activity.service.js';
+import { recordActivityBestEffort } from '../activity/activity.service.js';
 
 const dummyPasswordHash = bcrypt.hash(randomBytes(32).toString('hex'), 12);
 
@@ -32,7 +32,7 @@ export async function registerUser({ name, email, password }) {
   const safeUser = toSafeUser(user);
   const accessToken = createAccessToken(safeUser.id);
 
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId: safeUser.id,
     action: ActivityActions.AUTH_REGISTERED,
     entityType: ActivityEntityTypes.USER,
@@ -61,7 +61,7 @@ export async function loginUser({ email, password }) {
   const safeUser = toSafeUser(user);
   const accessToken = createAccessToken(safeUser.id);
 
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId: safeUser.id,
     action: ActivityActions.AUTH_LOGGED_IN,
     entityType: ActivityEntityTypes.USER,

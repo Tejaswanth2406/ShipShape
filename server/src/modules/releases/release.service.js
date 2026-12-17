@@ -3,7 +3,7 @@ import Service from '../services/service.model.js';
 import { evaluateReadiness } from './readiness.engine.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
-import { recordActivity } from '../activity/activity.service.js';
+import { recordActivityBestEffort } from '../activity/activity.service.js';
 
 const transitions = {
   draft: ['in_progress', 'cancelled'],
@@ -128,7 +128,7 @@ async function saveReleaseWithActivity(release, {
 }) {
   const response = await saveRelease(release);
 
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId,
     action,
     entityType: ActivityEntityTypes.RELEASE,
@@ -139,7 +139,7 @@ async function saveReleaseWithActivity(release, {
   });
 
   if (previousStatus && previousStatus !== release.status) {
-    await recordActivity({
+    await recordActivityBestEffort({
       actorId,
       action: ActivityActions.RELEASE_STATUS_CHANGED,
       entityType: ActivityEntityTypes.RELEASE,
@@ -161,9 +161,12 @@ function escapeRegex(value) {
 }
 
 export async function createRelease({ service, version, description, createdBy }) {
-  const existingService = await Service.exists({ _id: service });
+  const existingService = await Service.findById(service);
   if (!existingService) {
     throw new ApiError(404, 'Service not found');
+  }
+  if (existingService.isArchived || existingService.status === 'archived') {
+    throw new ApiError(409, 'Cannot create a release for an archived service');
   }
 
   const release = new Release({ service, version, description, createdBy });

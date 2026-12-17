@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
 import Service from './service.model.js';
-import Release from '../releases/release.model.js';
-import Incident from '../incidents/incident.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
-import { recordActivity } from '../activity/activity.service.js';
+import { recordActivityBestEffort } from '../activity/activity.service.js';
 
 function createSlug(name) {
   const slug = name.normalize('NFKD')
@@ -30,6 +28,7 @@ function toServiceResponse(service) {
     repositoryUrl: service.repositoryUrl,
     owner: service.owner,
     status: service.status,
+    isArchived: service.isArchived === true || service.status === 'archived',
     createdBy: service.createdBy.toString(),
     createdAt: service.createdAt,
     updatedAt: service.updatedAt,
@@ -50,13 +49,14 @@ export async function createService({ createdBy, ...serviceData }) {
     service = await Service.create({
       ...serviceData,
       slug: createSlug(serviceData.name),
+      isArchived: serviceData.status === 'archived',
       createdBy,
     });
   } catch (error) {
     handleSlugConflict(error);
   }
 
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId: createdBy,
     action: ActivityActions.SERVICE_CREATED,
     entityType: ActivityEntityTypes.SERVICE,
@@ -72,7 +72,12 @@ export async function createService({ createdBy, ...serviceData }) {
 export async function listServices({ page, limit, search, status }) {
   const filter = {};
 
-  if (status) filter.status = status;
+  if (status === 'archived') {
+    filter.status = 'archived';
+  } else {
+    filter.isArchived = { $ne: true };
+    filter.status = status || { $ne: 'archived' };
+  }
   if (search) {
     const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(escapedSearch, 'i');
@@ -113,26 +118,40 @@ export async function findServiceById(id) {
 export async function updateService(id, changes, actorId) {
   const previousService = await Service.findById(id);
   if (!previousService) return null;
+  if (previousService.isArchived || previousService.status === 'archived') {
+    throw new ApiError(409, 'Archived services cannot be updated');
+  }
 
   const updates = { ...changes };
+  if (updates.status === 'archived') {
+    updates.isArchived = true;
+  }
   if (Object.hasOwn(updates, 'name')) {
     updates.slug = createSlug(updates.name);
   }
 
   let service;
   try {
-    service = await Service.findByIdAndUpdate(id, updates, {
-      returnDocument: 'after',
-      runValidators: true,
-    });
+    service = await Service.findOneAndUpdate(
+      { _id: id, isArchived: { $ne: true }, status: { $ne: 'archived' } },
+      updates,
+      {
+        returnDocument: 'after',
+        runValidators: true,
+      },
+    );
   } catch (error) {
     handleSlugConflict(error);
   }
 
-  if (!service) return null;
+  if (!service) {
+    const currentService = await Service.findById(id);
+    if (!currentService) return null;
+    throw new ApiError(409, 'Archived services cannot be updated');
+  }
 
   const isNewlyArchived = previousService.status !== 'archived' && service.status === 'archived';
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId,
     action: isNewlyArchived ? ActivityActions.SERVICE_ARCHIVED : ActivityActions.SERVICE_UPDATED,
     entityType: ActivityEntityTypes.SERVICE,
@@ -145,29 +164,32 @@ export async function updateService(id, changes, actorId) {
   return toServiceResponse(service);
 }
 
-export async function deleteService(id, actorId) {
+export async function archiveService(id, actorId) {
   const service = await Service.findById(id);
   if (!service) return null;
-
-  const hasIncidents = await Incident.exists({ service: service._id });
-  if (hasIncidents) {
-    throw new ApiError(409, 'Cannot delete a service that has associated incidents');
+  if (service.isArchived || service.status === 'archived') {
+    throw new ApiError(409, 'Service is already archived');
   }
 
-  const hasReleases = await Release.exists({ service: service._id });
-  if (hasReleases) {
-    throw new ApiError(409, 'Cannot delete a service that has associated releases');
+  const archivedService = await Service.findOneAndUpdate(
+    { _id: id, isArchived: { $ne: true }, status: { $ne: 'archived' } },
+    { $set: { isArchived: true, status: 'archived' } },
+    { returnDocument: 'after', runValidators: true },
+  );
+  if (!archivedService) {
+    const currentService = await Service.findById(id);
+    if (!currentService) return null;
+    throw new ApiError(409, 'Service is already archived');
   }
 
-  await service.deleteOne();
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId,
-    action: ActivityActions.SERVICE_DELETED,
+    action: ActivityActions.SERVICE_ARCHIVED,
     entityType: ActivityEntityTypes.SERVICE,
-    entityId: service._id,
-    entityName: service.name,
-    description: 'Service deleted',
-    metadata: { slug: service.slug },
+    entityId: archivedService._id,
+    entityName: archivedService.name,
+    description: 'Service archived',
+    metadata: { slug: archivedService.slug },
   });
-  return toServiceResponse(service);
+  return toServiceResponse(archivedService);
 }

@@ -11,6 +11,8 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../src/app.js';
 import { createAccessToken } from '../src/utils/accessToken.js';
+import Incident from '../src/modules/incidents/incident.model.js';
+import Release from '../src/modules/releases/release.model.js';
 import Service from '../src/modules/services/service.model.js';
 import User from '../src/modules/users/user.model.js';
 
@@ -48,7 +50,7 @@ async function createServiceRecord(overrides = {}, token = memberToken) {
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
-  await Promise.all([User.init(), Service.init()]);
+  await Promise.all([User.init(), Service.init(), Release.init(), Incident.init()]);
 
   member = await User.create({
     name: 'Service Member',
@@ -67,10 +69,14 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  await Incident.deleteMany({});
+  await Release.deleteMany({});
   await Service.deleteMany({});
 });
 
 afterAll(async () => {
+  await Incident.deleteMany({});
+  await Release.deleteMany({});
   await Service.deleteMany({});
   await User.deleteMany({});
   await mongoose.disconnect();
@@ -93,6 +99,7 @@ describe('services API', () => {
           repositoryUrl: 'https://github.com/example/payments',
           owner: 'Platform Team',
           status: 'active',
+          isArchived: false,
           createdBy: member._id.toString(),
         },
       },
@@ -122,6 +129,12 @@ describe('services API', () => {
 
   it('rejects invalid repository URLs', async () => {
     const response = await createService({ repositoryUrl: 'not-a-url' });
+
+    expect(response.status).toBe(400);
+  });
+
+  it('does not allow clients to set the archive marker', async () => {
+    const response = await createService({ isArchived: true });
 
     expect(response.status).toBe(400);
   });
@@ -222,13 +235,21 @@ describe('services API', () => {
     await createServiceRecord({ name: 'Active API' });
     await createServiceRecord({ name: 'Archived API', status: 'archived' });
 
+    const normalList = await request(app)
+      .get('/api/v1/services')
+      .set(authenticatedAs());
     const response = await request(app)
       .get('/api/v1/services?status=archived')
       .set(authenticatedAs());
 
+    expect(normalList.status).toBe(200);
+    expect(normalList.body.data.services.map(({ name }) => name)).toEqual(['Active API']);
     expect(response.status).toBe(200);
     expect(response.body.data.services).toHaveLength(1);
-    expect(response.body.data.services[0].status).toBe('archived');
+    expect(response.body.data.services[0]).toMatchObject({
+      status: 'archived',
+      isArchived: true,
+    });
   });
 
   it('rejects invalid pagination and filter values', async () => {
@@ -297,8 +318,15 @@ describe('services API', () => {
       description: 'Updated description',
       owner: 'Infrastructure Team',
       status: 'archived',
+      isArchived: true,
       createdBy: member._id.toString(),
     });
+
+    const unarchive = await request(app)
+      .patch(`/api/v1/services/${created.id}`)
+      .set(authenticatedAs())
+      .send({ status: 'active' });
+    expect(unarchive.status).toBe(409);
   });
 
   it('regenerates the slug when a service is renamed', async () => {
@@ -323,6 +351,7 @@ describe('services API', () => {
       { createdBy: admin._id.toString() },
       { role: 'admin' },
       { slug: 'forged-slug' },
+      { isArchived: true },
       { _id: new mongoose.Types.ObjectId().toString() },
       { ownerId: admin._id.toString() },
       { owner: { id: admin._id.toString() } },
@@ -362,22 +391,98 @@ describe('services API', () => {
     expect(response.body.message).toBe('Insufficient permissions');
   });
 
-  it('allows an admin to delete a service', async () => {
+  it('archives a service while preserving its references and detail access', async () => {
     const created = await createServiceRecord();
+    const releaseResponse = await request(app)
+      .post('/api/v1/releases')
+      .set(authenticatedAs())
+      .send({ service: created.id, version: '1.0.0' });
+    const incidentResponse = await request(app)
+      .post('/api/v1/incidents')
+      .set(authenticatedAs())
+      .send({
+        service: created.id,
+        title: 'Archived service incident',
+        description: 'This record must remain available.',
+        severity: 'high',
+      });
+    expect(releaseResponse.status).toBe(201);
+    expect(incidentResponse.status).toBe(201);
 
-    const response = await request(app)
+    const archived = await request(app)
       .delete(`/api/v1/services/${created.id}`)
       .set(authenticatedAs(adminToken));
 
-    expect(response.status).toBe(200);
-    expect(response.body.data.service.id).toBe(created.id);
-    const missing = await request(app)
+    expect(archived.status).toBe(200);
+    expect(archived.body.message).toBe('Service archived successfully');
+    expect(archived.body.data.service).toMatchObject({
+      id: created.id,
+      status: 'archived',
+      isArchived: true,
+    });
+
+    const detail = await request(app)
       .get(`/api/v1/services/${created.id}`)
       .set(authenticatedAs());
-    expect(missing.status).toBe(404);
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.service.name).toBe(created.name);
+
+    const normalList = await request(app)
+      .get('/api/v1/services')
+      .set(authenticatedAs());
+    const archivedList = await request(app)
+      .get('/api/v1/services?status=archived')
+      .set(authenticatedAs());
+    expect(normalList.body.data.services).toHaveLength(0);
+    expect(archivedList.body.data.services).toMatchObject([
+      { id: created.id, isArchived: true },
+    ]);
+
+    const releaseDetail = await request(app)
+      .get(`/api/v1/releases/${releaseResponse.body.data.release.id}`)
+      .set(authenticatedAs());
+    const incidentDetail = await request(app)
+      .get(`/api/v1/incidents/${incidentResponse.body.data.incident.id}`)
+      .set(authenticatedAs());
+    expect(releaseDetail.body.data.release.service).toBe(created.id);
+    expect(incidentDetail.body.data.incident.service).toBe(created.id);
+    await expect(Service.exists({ _id: created.id })).resolves.toBeTruthy();
+    await expect(Release.countDocuments({ service: created.id })).resolves.toBe(1);
+    await expect(Incident.countDocuments({ service: created.id })).resolves.toBe(1);
+
+    const newRelease = await request(app)
+      .post('/api/v1/releases')
+      .set(authenticatedAs())
+      .send({ service: created.id, version: '2.0.0' });
+    const newIncident = await request(app)
+      .post('/api/v1/incidents')
+      .set(authenticatedAs())
+      .send({
+        service: created.id,
+        title: 'New incident',
+        description: 'Archived services cannot receive new incidents.',
+        severity: 'medium',
+      });
+    expect(newRelease.status).toBe(409);
+    expect(newIncident.status).toBe(409);
   });
 
-  it('returns 404 when an admin deletes a nonexistent service', async () => {
+  it('rejects duplicate archive attempts with a conflict', async () => {
+    const created = await createServiceRecord();
+
+    const first = await request(app)
+      .delete(`/api/v1/services/${created.id}`)
+      .set(authenticatedAs(adminToken));
+    const second = await request(app)
+      .delete(`/api/v1/services/${created.id}`)
+      .set(authenticatedAs(adminToken));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(409);
+    expect(second.body.message).toBe('Service is already archived');
+  });
+
+  it('returns 404 when an admin archives a nonexistent service', async () => {
     const id = new mongoose.Types.ObjectId().toString();
 
     const response = await request(app)

@@ -23,6 +23,7 @@ The `services` collection uses the `Service` Mongoose model:
 | `repositoryUrl` | String | Optional HTTP/HTTPS URL without embedded credentials |
 | `owner` | String | Optional trimmed team/owner label, maximum 120 characters |
 | `status` | String | `active` or `archived`; defaults to `active` |
+| `isArchived` | Boolean | Defaults to `false`; true when created or updated with `status: archived`, or archived through the admin endpoint |
 | `createdBy` | ObjectId | Required reference to `User` |
 | `createdAt`, `updatedAt` | Date | Automatically maintained timestamps |
 
@@ -32,8 +33,13 @@ Indexes:
 - Compound index on `{ status: 1, createdAt: -1, _id: -1 }` for filtered,
   newest-first service listing.
 
-Service deletion is rejected with `409 Conflict` when a Release or Incident
-references that service. Related records are not cascade-deleted.
+Setting a service's status to `archived`, including through the admin
+`DELETE /api/v1/services/:id` endpoint, sets `isArchived` to `true`. Archived
+services cannot be updated or reactivated, and the DELETE endpoint never removes
+the document. Existing releases, incidents, and activity references remain
+resolvable. Normal service lists and new release/incident forms omit archived
+services. Requesting `status=archived` explicitly includes archived entries.
+Repeated archive attempts return `409 Conflict`.
 
 ## Release
 
@@ -105,9 +111,9 @@ Lifecycle transitions are controlled in the service layer:
 
 The `ready` transition requires passing readiness conditions. If checklist or
 blocker changes invalidate readiness while a Release is in `ready`, the service
-layer returns its lifecycle status to `in_progress`. Service deletion checks
-for Release and Incident references and returns a conflict rather than
-cascading.
+layer returns its lifecycle status to `in_progress`. Archiving a Service does
+not remove or rewrite its Release references. New releases cannot be created
+for a Service whose status is `archived` or whose `isArchived` flag is true.
 
 ## Incident
 
@@ -174,17 +180,17 @@ Resolving requires a non-empty resolution. Closing is only allowed from
 `resolved`. Closed incidents cannot be modified through normal operations.
 Transition validation and history writes occur in the service layer.
 
-Service deletion is rejected with `409 Conflict` if any Incident references
-the Service, just as it is when Releases reference it. Neither Incidents nor
-Releases are cascade-deleted.
+Archiving a Service does not delete or rewrite its Incident references. New
+incidents cannot be created for a Service whose status is `archived` or whose
+`isArchived` flag is true. Neither Incidents nor Releases are cascade-deleted.
 
 ## Activity
 
 The `activities` collection uses the `Activity` Mongoose model. Activity
 documents reference an optional actor (`User`) and identify the affected entity
-by its type and ObjectId. `entityId` intentionally is not a MongoDB foreign key:
-the affected Service may be deleted after its deletion event is recorded, and
-the timeline must retain that event.
+by its type and ObjectId. `entityId` intentionally is not a MongoDB foreign key
+because the activity catalog spans entity types. Archived services are retained,
+so existing service activity continues to resolve to the service detail page.
 
 | Field | Type | Constraints |
 | --- | --- | --- |
@@ -207,7 +213,8 @@ Indexes:
 ### Event catalog and metadata policy
 
 The supported actions are `auth.registered`, `auth.logged_in`, `service.created`,
-`service.updated`, `service.archived`, `service.deleted`, `release.created`,
+`service.updated`, `service.archived`, the legacy `service.deleted`,
+`release.created`,
 `release.updated`, `release.checklist_updated`, `release.evaluated`,
 `release.status_changed`, `release.deployed`, `incident.created`,
 `incident.updated`, `incident.assigned`, `incident.status_changed`,
@@ -231,6 +238,7 @@ modify or remove records unless database-level access controls or immutable
 storage are separately configured.
 
 Domain mutations and activity inserts are separate writes and are not atomic
-under the current database configuration. An activity insertion failure is
-surfaced to the caller, but the preceding domain operation may already have
-committed.
+under the current database configuration. Domain operations take priority:
+activity insertion failures are logged with the event action, entity type, and
+error name, while the domain operation remains successful. The corresponding
+timeline entry may therefore be missing.

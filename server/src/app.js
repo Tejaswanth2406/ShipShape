@@ -18,6 +18,10 @@ export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
+  if (env.NODE_ENV === 'production') {
+    // Trust only the Render load-balancer hop, not the full forwarded-header chain.
+    app.set('trust proxy', 1);
+  }
   app.use(helmet());
   app.use(cors({
     origin: env.CLIENT_URL,

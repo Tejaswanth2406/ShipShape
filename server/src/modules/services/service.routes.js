@@ -47,7 +47,7 @@ router.delete(
   validateServiceId,
   authenticate,
   authorizeRoles('admin'),
-  asyncHandler(serviceController.remove),
+  asyncHandler(serviceController.archive),
 );
 
 export default router;

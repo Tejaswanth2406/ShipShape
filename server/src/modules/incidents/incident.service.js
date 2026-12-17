@@ -5,7 +5,7 @@ import Release from '../releases/release.model.js';
 import User from '../users/user.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
-import { recordActivity } from '../activity/activity.service.js';
+import { recordActivityBestEffort } from '../activity/activity.service.js';
 
 const transitions = {
   open: ['investigating'],
@@ -132,7 +132,7 @@ async function saveIncidentWithActivity(incident, {
   metadata = {},
 }) {
   const response = await saveIncident(incident);
-  await recordActivity({
+  await recordActivityBestEffort({
     actorId,
     action,
     entityType: ActivityEntityTypes.INCIDENT,
@@ -159,9 +159,12 @@ async function validateAssignee(assignedTo) {
 }
 
 export async function createIncident({ title, description, service, release, severity, assignedTo, reportedBy }) {
-  const existingService = await Service.exists({ _id: service });
+  const existingService = await Service.findById(service);
   if (!existingService) {
     throw new ApiError(404, 'Service not found');
+  }
+  if (existingService.isArchived || existingService.status === 'archived') {
+    throw new ApiError(409, 'Cannot create an incident for an archived service');
   }
 
   if (release) {

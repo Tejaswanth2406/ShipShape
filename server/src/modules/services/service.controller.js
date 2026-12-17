@@ -50,13 +50,13 @@ export async function update(req, res) {
   });
 }
 
-export async function remove(req, res) {
-  const service = await serviceService.deleteService(req.validatedParams.id, req.user.id);
+export async function archive(req, res) {
+  const service = await serviceService.archiveService(req.validatedParams.id, req.user.id);
   if (!service) throw new ApiError(404, 'Service not found');
 
   res.status(200).json({
     success: true,
-    message: 'Service deleted successfully',
+    message: 'Service archived successfully',
     data: { service },
   });
 }

@@ -147,6 +147,22 @@ afterAll(async () => {
 });
 
 describe('incidents API', () => {
+  it('rejects incident creation for services with archived status', async () => {
+    const archivedService = await Service.create({
+      name: 'Incident Archived Service',
+      slug: 'incident-archived-service',
+      status: 'archived',
+      createdBy: reporter._id,
+    });
+
+    const response = await reportIncident({
+      service: archivedService._id.toString(),
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toBe('Cannot create an incident for an archived service');
+  });
+
   it('creates an incident with a generated number and initial history', async () => {
     const response = await reportIncident({
       release: primaryRelease._id.toString(),
@@ -582,7 +598,7 @@ describe('incidents API', () => {
     expect(note.status).toBe(409);
   });
 
-  it('prevents deleting services with incidents and allows unreferenced deletion', async () => {
+  it('archives services with incidents and preserves their references', async () => {
     const protectedService = await Service.create({
       name: 'Incident Protected Service',
       slug: 'incident-protected-service',
@@ -590,23 +606,12 @@ describe('incidents API', () => {
     });
     await createIncident({ service: protectedService._id.toString() });
 
-    const blockedDelete = await request(app)
+    const archive = await request(app)
       .delete(`/api/v1/services/${protectedService._id}`)
       .set(auth(adminToken));
-    const unreferencedService = await Service.create({
-      name: 'Incident Unreferenced Service',
-      slug: 'incident-unreferenced-service',
-      createdBy: reporter._id,
-    });
-    const allowedDelete = await request(app)
-      .delete(`/api/v1/services/${unreferencedService._id}`)
-      .set(auth(adminToken));
-
-    expect(blockedDelete.status).toBe(409);
-    expect(blockedDelete.body.message).toBe(
-      'Cannot delete a service that has associated incidents',
-    );
+    expect(archive.status).toBe(200);
+    expect(archive.body.data.service.isArchived).toBe(true);
     await expect(Service.exists({ _id: protectedService._id })).resolves.toBeTruthy();
-    expect(allowedDelete.status).toBe(200);
+    await expect(Incident.exists({ service: protectedService._id })).resolves.toBeTruthy();
   });
 });

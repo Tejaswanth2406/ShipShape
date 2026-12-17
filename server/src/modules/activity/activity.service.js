@@ -2,6 +2,7 @@ import { z } from 'zod';
 import Activity from './activity.model.js';
 import { ActivityActionEntityTypes, ActivityActions } from './activity.constants.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { logger } from '../../config/logger.js';
 
 const objectIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
 const changedFieldsSchema = z.array(z.enum([
@@ -42,7 +43,9 @@ const metadataSchemas = {
   [ActivityActions.SERVICE_UPDATED]: z.object({
     changedFields: changedFieldsSchema.optional(),
   }),
-  [ActivityActions.SERVICE_ARCHIVED]: z.object({}),
+  [ActivityActions.SERVICE_ARCHIVED]: z.object({
+    slug: z.string().max(140).optional(),
+  }),
   [ActivityActions.SERVICE_DELETED]: z.object({
     slug: z.string().max(140).optional(),
   }),
@@ -150,6 +153,20 @@ export async function recordActivity({
   });
 
   return toActivityResponse(activity);
+}
+
+export async function recordActivityBestEffort(event) {
+  try {
+    await recordActivity(event);
+    return true;
+  } catch (error) {
+    logger.warn({
+      action: event.action,
+      entityType: event.entityType,
+      errorName: error?.name,
+    }, 'Activity record failed; domain operation remains successful');
+    return false;
+  }
 }
 
 export async function listActivity({
