@@ -1,0 +1,119 @@
+import { createHash } from 'node:crypto';
+import Service from './service.model.js';
+import { ApiError } from '../../utils/ApiError.js';
+
+function createSlug(name) {
+  const slug = name.normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+  if (slug) return slug;
+
+  const normalizedName = name.trim().normalize('NFC').toLowerCase();
+  const suffix = createHash('sha256').update(normalizedName).digest('hex').slice(0, 12);
+  return `service-${suffix}`;
+}
+
+function toServiceResponse(service) {
+  return {
+    id: service._id.toString(),
+    name: service.name,
+    slug: service.slug,
+    description: service.description,
+    repositoryUrl: service.repositoryUrl,
+    owner: service.owner,
+    status: service.status,
+    createdBy: service.createdBy.toString(),
+    createdAt: service.createdAt,
+    updatedAt: service.updatedAt,
+  };
+}
+
+function handleSlugConflict(error) {
+  if (error?.code === 11000) {
+    throw new ApiError(409, 'A service with this name or slug already exists');
+  }
+
+  throw error;
+}
+
+export async function createService({ createdBy, ...serviceData }) {
+  try {
+    const service = await Service.create({
+      ...serviceData,
+      slug: createSlug(serviceData.name),
+      createdBy,
+    });
+
+    return toServiceResponse(service);
+  } catch (error) {
+    handleSlugConflict(error);
+  }
+}
+
+export async function listServices({ page, limit, search, status }) {
+  const filter = {};
+
+  if (status) filter.status = status;
+  if (search) {
+    const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(escapedSearch, 'i');
+    filter.$or = [
+      { name: pattern },
+      { description: pattern },
+    ];
+  }
+
+  const skip = (page - 1) * limit;
+  const [services, total] = await Promise.all([
+    Service.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(limit),
+    Service.countDocuments(filter),
+  ]);
+  const totalPages = Math.ceil(total / limit);
+
+  return {
+    services: services.map(toServiceResponse),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+  };
+}
+
+export async function findServiceById(id) {
+  const service = await Service.findById(id);
+  return service ? toServiceResponse(service) : null;
+}
+
+export async function updateService(id, changes) {
+  const updates = { ...changes };
+  if (Object.hasOwn(updates, 'name')) {
+    updates.slug = createSlug(updates.name);
+  }
+
+  try {
+    const service = await Service.findByIdAndUpdate(id, updates, {
+      returnDocument: 'after',
+      runValidators: true,
+    });
+
+    return service ? toServiceResponse(service) : null;
+  } catch (error) {
+    handleSlugConflict(error);
+  }
+}
+
+export async function deleteService(id) {
+  const service = await Service.findByIdAndDelete(id);
+  return service ? toServiceResponse(service) : null;
+}

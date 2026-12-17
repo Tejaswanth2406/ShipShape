@@ -7,6 +7,7 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import healthRoutes from './routes/health.routes.js';
 import authRoutes from './modules/auth/auth.routes.js';
+import serviceRoutes from './modules/services/service.routes.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -30,6 +31,7 @@ export function createApp() {
 
   app.use('/api/v1', healthRoutes);
   app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/services', serviceRoutes);
   app.use(notFound);
   app.use(errorHandler);
 
