@@ -3,6 +3,8 @@ import Service from './service.model.js';
 import Release from '../releases/release.model.js';
 import Incident from '../incidents/incident.model.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
+import { recordActivity } from '../activity/activity.service.js';
 
 function createSlug(name) {
   const slug = name.normalize('NFKD')
@@ -43,17 +45,28 @@ function handleSlugConflict(error) {
 }
 
 export async function createService({ createdBy, ...serviceData }) {
+  let service;
   try {
-    const service = await Service.create({
+    service = await Service.create({
       ...serviceData,
       slug: createSlug(serviceData.name),
       createdBy,
     });
-
-    return toServiceResponse(service);
   } catch (error) {
     handleSlugConflict(error);
   }
+
+  await recordActivity({
+    actorId: createdBy,
+    action: ActivityActions.SERVICE_CREATED,
+    entityType: ActivityEntityTypes.SERVICE,
+    entityId: service._id,
+    entityName: service.name,
+    description: 'Service created',
+    metadata: { slug: service.slug },
+  });
+
+  return toServiceResponse(service);
 }
 
 export async function listServices({ page, limit, search, status }) {
@@ -97,25 +110,42 @@ export async function findServiceById(id) {
   return service ? toServiceResponse(service) : null;
 }
 
-export async function updateService(id, changes) {
+export async function updateService(id, changes, actorId) {
+  const previousService = await Service.findById(id);
+  if (!previousService) return null;
+
   const updates = { ...changes };
   if (Object.hasOwn(updates, 'name')) {
     updates.slug = createSlug(updates.name);
   }
 
+  let service;
   try {
-    const service = await Service.findByIdAndUpdate(id, updates, {
+    service = await Service.findByIdAndUpdate(id, updates, {
       returnDocument: 'after',
       runValidators: true,
     });
-
-    return service ? toServiceResponse(service) : null;
   } catch (error) {
     handleSlugConflict(error);
   }
+
+  if (!service) return null;
+
+  const isNewlyArchived = previousService.status !== 'archived' && service.status === 'archived';
+  await recordActivity({
+    actorId,
+    action: isNewlyArchived ? ActivityActions.SERVICE_ARCHIVED : ActivityActions.SERVICE_UPDATED,
+    entityType: ActivityEntityTypes.SERVICE,
+    entityId: service._id,
+    entityName: service.name,
+    description: isNewlyArchived ? 'Service archived' : 'Service updated',
+    metadata: isNewlyArchived ? {} : { changedFields: Object.keys(changes) },
+  });
+
+  return toServiceResponse(service);
 }
 
-export async function deleteService(id) {
+export async function deleteService(id, actorId) {
   const service = await Service.findById(id);
   if (!service) return null;
 
@@ -130,5 +160,14 @@ export async function deleteService(id) {
   }
 
   await service.deleteOne();
+  await recordActivity({
+    actorId,
+    action: ActivityActions.SERVICE_DELETED,
+    entityType: ActivityEntityTypes.SERVICE,
+    entityId: service._id,
+    entityName: service.name,
+    description: 'Service deleted',
+    metadata: { slug: service.slug },
+  });
   return toServiceResponse(service);
 }

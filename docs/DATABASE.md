@@ -177,3 +177,60 @@ Transition validation and history writes occur in the service layer.
 Service deletion is rejected with `409 Conflict` if any Incident references
 the Service, just as it is when Releases reference it. Neither Incidents nor
 Releases are cascade-deleted.
+
+## Activity
+
+The `activities` collection uses the `Activity` Mongoose model. Activity
+documents reference an optional actor (`User`) and identify the affected entity
+by its type and ObjectId. `entityId` intentionally is not a MongoDB foreign key:
+the affected Service may be deleted after its deletion event is recorded, and
+the timeline must retain that event.
+
+| Field | Type | Constraints |
+| --- | --- | --- |
+| `actor` | ObjectId | Optional reference to `User`; absent for system-generated events |
+| `action` | String | Required identifier from the centralized activity event catalog |
+| `entityType` | String | Required: `user`, `service`, `release`, or `incident` |
+| `entityId` | ObjectId | Required identifier of the affected entity |
+| `entityName` | String | Required, trimmed, 1–200 characters |
+| `description` | String | Required, trimmed, 1–500 characters |
+| `metadata` | Mixed object | Optional data filtered by action-specific allowlists before persistence |
+| `createdAt` | Date | Required, server-generated, immutable in the Mongoose schema |
+
+Indexes:
+
+- `{ createdAt: -1 }` for newest-first timeline reads.
+- `{ actor: 1, createdAt: -1 }` for actor filtering.
+- `{ entityType: 1, entityId: 1 }` for entity filtering.
+- `{ action: 1, createdAt: -1 }` for event-type filtering.
+
+### Event catalog and metadata policy
+
+The supported actions are `auth.registered`, `auth.logged_in`, `service.created`,
+`service.updated`, `service.archived`, `service.deleted`, `release.created`,
+`release.updated`, `release.checklist_updated`, `release.evaluated`,
+`release.status_changed`, `release.deployed`, `incident.created`,
+`incident.updated`, `incident.assigned`, `incident.status_changed`,
+`incident.note_added`, `incident.resolved`, and `incident.closed`. The action
+catalog also maps each action to its entity type.
+
+The centralized activity service validates event/action pairing and uses a
+separate allowlist schema for each action. Unknown metadata keys are omitted;
+invalid values for allowlisted keys reject recording. Authentication
+credentials and tokens are never recorded. Incident note and resolution text
+are also excluded; event summaries and identifiers are used instead.
+
+### Append-only behavior and limitations
+
+Normal application code only inserts activity records through the centralized
+activity service. There are no activity update/delete operations or API routes,
+activity fields are immutable, and ordinary Mongoose delete operations are
+rejected. This is application-level immutability, not cryptographic
+tamper-proofing: a database administrator with direct database access can still
+modify or remove records unless database-level access controls or immutable
+storage are separately configured.
+
+Domain mutations and activity inserts are separate writes and are not atomic
+under the current database configuration. An activity insertion failure is
+surfaced to the caller, but the preceding domain operation may already have
+committed.

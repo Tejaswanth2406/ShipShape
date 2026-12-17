@@ -2,6 +2,8 @@ import Release from './release.model.js';
 import Service from '../services/service.model.js';
 import { evaluateReadiness } from './readiness.engine.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
+import { recordActivity } from '../activity/activity.service.js';
 
 const transitions = {
   draft: ['in_progress', 'cancelled'],
@@ -117,6 +119,43 @@ async function saveRelease(release) {
   }
 }
 
+async function saveReleaseWithActivity(release, {
+  actorId,
+  action,
+  description,
+  metadata = {},
+  previousStatus,
+}) {
+  const response = await saveRelease(release);
+
+  await recordActivity({
+    actorId,
+    action,
+    entityType: ActivityEntityTypes.RELEASE,
+    entityId: release._id,
+    entityName: release.version,
+    description,
+    metadata,
+  });
+
+  if (previousStatus && previousStatus !== release.status) {
+    await recordActivity({
+      actorId,
+      action: ActivityActions.RELEASE_STATUS_CHANGED,
+      entityType: ActivityEntityTypes.RELEASE,
+      entityId: release._id,
+      entityName: release.version,
+      description: 'Release status changed after readiness recalculation',
+      metadata: {
+        fromStatus: previousStatus,
+        toStatus: release.status,
+      },
+    });
+  }
+
+  return response;
+}
+
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -129,7 +168,15 @@ export async function createRelease({ service, version, description, createdBy }
 
   const release = new Release({ service, version, description, createdBy });
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: createdBy,
+    action: ActivityActions.RELEASE_CREATED,
+    description: 'Release created',
+    metadata: {
+      serviceId: service.toString(),
+      version,
+    },
+  });
 }
 
 export async function listReleases({ page, limit, service, status, search }) {
@@ -180,22 +227,36 @@ export async function updateRelease(id, changes, user) {
   const release = await getMutableRelease(id, user);
   if (Object.hasOwn(changes, 'version')) release.version = changes.version;
   if (Object.hasOwn(changes, 'description')) release.description = changes.description;
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_UPDATED,
+    description: 'Release updated',
+    metadata: { changedFields: Object.keys(changes) },
+  });
 }
 
 export async function addChecklistItem(id, itemData, user) {
   const release = await getMutableRelease(id, user);
+  const previousStatus = release.status;
   release.checklist.push({
     ...itemData,
     updatedBy: user.id,
     updatedAt: new Date(),
   });
+  const itemId = release.checklist[release.checklist.length - 1]._id.toString();
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_CHECKLIST_UPDATED,
+    description: 'Release checklist item added',
+    metadata: { itemId, operation: 'added' },
+    previousStatus,
+  });
 }
 
 export async function updateChecklistItem(id, itemId, changes, user) {
   const release = await getMutableRelease(id, user);
+  const previousStatus = release.status;
   const item = release.checklist.id(itemId);
   if (!item) {
     throw new ApiError(404, 'Checklist item not found');
@@ -209,11 +270,18 @@ export async function updateChecklistItem(id, itemId, changes, user) {
   item.updatedBy = user.id;
   item.updatedAt = new Date();
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_CHECKLIST_UPDATED,
+    description: 'Release checklist item updated',
+    metadata: { itemId, operation: 'updated' },
+    previousStatus,
+  });
 }
 
 export async function removeChecklistItem(id, itemId, user) {
   const release = await getMutableRelease(id, user);
+  const previousStatus = release.status;
   const item = release.checklist.id(itemId);
   if (!item) {
     throw new ApiError(404, 'Checklist item not found');
@@ -221,22 +289,36 @@ export async function removeChecklistItem(id, itemId, user) {
 
   release.checklist.pull(itemId);
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_CHECKLIST_UPDATED,
+    description: 'Release checklist item removed',
+    metadata: { itemId, operation: 'removed' },
+    previousStatus,
+  });
 }
 
 export async function addBlocker(id, blockerData, user) {
   const release = await getMutableRelease(id, user);
+  const previousStatus = release.status;
   release.blockers.push({
     ...blockerData,
     createdBy: user.id,
     status: 'open',
   });
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_UPDATED,
+    description: 'Release blocker added',
+    metadata: { changedFields: ['blockers'] },
+    previousStatus,
+  });
 }
 
 export async function resolveBlocker(id, blockerId, user) {
   const release = await getMutableRelease(id, user);
+  const previousStatus = release.status;
   const blocker = release.blockers.id(blockerId);
   if (!blocker) {
     throw new ApiError(404, 'Blocker not found');
@@ -249,13 +331,28 @@ export async function resolveBlocker(id, blockerId, user) {
   blocker.resolvedBy = user.id;
   blocker.resolvedAt = new Date();
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_UPDATED,
+    description: 'Release blocker resolved',
+    metadata: { changedFields: ['blockers'] },
+    previousStatus,
+  });
 }
 
 export async function evaluateRelease(id, user) {
   const release = await getMutableRelease(id, user);
   recalculateReadiness(release);
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: ActivityActions.RELEASE_EVALUATED,
+    description: 'Release readiness evaluated',
+    metadata: {
+      score: release.readiness.score,
+      isReady: release.readiness.isReady,
+      readinessStatus: release.readiness.status,
+    },
+  });
 }
 
 export async function transitionRelease(id, targetStatus, user) {
@@ -268,6 +365,7 @@ export async function transitionRelease(id, targetStatus, user) {
     );
   }
 
+  const fromStatus = release.status;
   const readiness = evaluateReadiness(release);
   if ((targetStatus === 'ready' || targetStatus === 'deployed') && !readiness.isReady) {
     throw new ApiError(409, 'Release readiness conditions must pass before this transition');
@@ -278,5 +376,15 @@ export async function transitionRelease(id, targetStatus, user) {
     evaluatedAt: new Date(),
   };
   release.status = targetStatus;
-  return saveRelease(release);
+  return saveReleaseWithActivity(release, {
+    actorId: user.id,
+    action: targetStatus === 'deployed'
+      ? ActivityActions.RELEASE_DEPLOYED
+      : ActivityActions.RELEASE_STATUS_CHANGED,
+    description: targetStatus === 'deployed' ? 'Release deployed' : 'Release status changed',
+    metadata: {
+      fromStatus,
+      toStatus: targetStatus,
+    },
+  });
 }

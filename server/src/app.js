@@ -10,6 +10,7 @@ import authRoutes from './modules/auth/auth.routes.js';
 import serviceRoutes from './modules/services/service.routes.js';
 import releaseRoutes from './modules/releases/release.routes.js';
 import incidentRoutes from './modules/incidents/incident.routes.js';
+import activityRoutes from './modules/activity/activity.routes.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -36,6 +37,7 @@ export function createApp() {
   app.use('/api/v1/services', serviceRoutes);
   app.use('/api/v1/releases', releaseRoutes);
   app.use('/api/v1/incidents', incidentRoutes);
+  app.use('/api/v1/activity', activityRoutes);
   app.use(notFound);
   app.use(errorHandler);
 

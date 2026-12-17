@@ -4,6 +4,8 @@ import Service from '../services/service.model.js';
 import Release from '../releases/release.model.js';
 import User from '../users/user.model.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
+import { recordActivity } from '../activity/activity.service.js';
 
 const transitions = {
   open: ['investigating'],
@@ -123,6 +125,25 @@ async function saveIncident(incident) {
   }
 }
 
+async function saveIncidentWithActivity(incident, {
+  actorId,
+  action,
+  description,
+  metadata = {},
+}) {
+  const response = await saveIncident(incident);
+  await recordActivity({
+    actorId,
+    action,
+    entityType: ActivityEntityTypes.INCIDENT,
+    entityId: incident._id,
+    entityName: incident.incidentNumber,
+    description,
+    metadata,
+  });
+  return response;
+}
+
 async function validateAssignee(assignedTo) {
   if (!assignedTo) return null;
 
@@ -174,7 +195,16 @@ export async function createIncident({ title, description, service, release, sev
     }],
   });
 
-  return saveIncident(incident);
+  return saveIncidentWithActivity(incident, {
+    actorId: reportedBy,
+    action: ActivityActions.INCIDENT_CREATED,
+    description: 'Incident reported',
+    metadata: {
+      incidentNumber: incident.incidentNumber,
+      serviceId: service,
+      severity,
+    },
+  });
 }
 
 export async function listIncidents({ page, limit, service, release, severity, status, assignedTo, search }) {
@@ -230,7 +260,12 @@ export async function updateIncident(id, changes, user) {
   if (Object.hasOwn(changes, 'title')) incident.title = changes.title;
   if (Object.hasOwn(changes, 'description')) incident.description = changes.description;
   if (Object.hasOwn(changes, 'severity')) incident.severity = changes.severity;
-  return saveIncident(incident);
+  return saveIncidentWithActivity(incident, {
+    actorId: user.id,
+    action: ActivityActions.INCIDENT_UPDATED,
+    description: 'Incident updated',
+    metadata: { changedFields: Object.keys(changes) },
+  });
 }
 
 export async function assignIncident(id, assignedTo, user) {
@@ -241,7 +276,12 @@ export async function assignIncident(id, assignedTo, user) {
   assertCanReassign(incident, user);
 
   incident.assignedTo = await validateAssignee(assignedTo);
-  return saveIncident(incident);
+  return saveIncidentWithActivity(incident, {
+    actorId: user.id,
+    action: ActivityActions.INCIDENT_ASSIGNED,
+    description: 'Incident assignment updated',
+    metadata: { assignedTo: incident.assignedTo?.toString() ?? null },
+  });
 }
 
 export async function transitionIncident(id, targetStatus, user, { note, resolution } = {}) {
@@ -289,7 +329,26 @@ export async function transitionIncident(id, targetStatus, user, { note, resolut
   });
   incident.status = targetStatus;
 
-  return saveIncident(incident);
+  const action = targetStatus === 'resolved'
+    ? ActivityActions.INCIDENT_RESOLVED
+    : targetStatus === 'closed'
+      ? ActivityActions.INCIDENT_CLOSED
+      : ActivityActions.INCIDENT_STATUS_CHANGED;
+  const description = targetStatus === 'resolved'
+    ? 'Incident resolved'
+    : targetStatus === 'closed'
+      ? 'Incident closed'
+      : 'Incident status changed';
+
+  return saveIncidentWithActivity(incident, {
+    actorId: user.id,
+    action,
+    description,
+    metadata: {
+      fromStatus: previousStatus,
+      toStatus: targetStatus,
+    },
+  });
 }
 
 export async function addInvestigationNote(id, content, user) {
@@ -300,5 +359,11 @@ export async function addInvestigationNote(id, content, user) {
     createdAt: new Date(),
   });
 
-  return saveIncident(incident);
+  const noteId = incident.investigationNotes[incident.investigationNotes.length - 1]._id.toString();
+  return saveIncidentWithActivity(incident, {
+    actorId: user.id,
+    action: ActivityActions.INCIDENT_NOTE_ADDED,
+    description: 'Investigation note added',
+    metadata: { noteId },
+  });
 }

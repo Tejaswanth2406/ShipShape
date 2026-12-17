@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 import User from '../users/user.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { createAccessToken } from '../../utils/accessToken.js';
+import { ActivityActions, ActivityEntityTypes } from '../activity/activity.constants.js';
+import { recordActivity } from '../activity/activity.service.js';
 
 const dummyPasswordHash = bcrypt.hash(randomBytes(32).toString('hex'), 12);
 
@@ -16,14 +18,9 @@ function toSafeUser(user) {
 }
 
 export async function registerUser({ name, email, password }) {
+  let user;
   try {
-    const user = await User.create({ name, email, password });
-    const safeUser = toSafeUser(user);
-
-    return {
-      user: safeUser,
-      accessToken: createAccessToken(safeUser.id),
-    };
+    user = await User.create({ name, email, password });
   } catch (error) {
     if (error?.code === 11000) {
       throw new ApiError(409, 'Email address is already registered');
@@ -31,6 +28,24 @@ export async function registerUser({ name, email, password }) {
 
     throw error;
   }
+
+  const safeUser = toSafeUser(user);
+  const accessToken = createAccessToken(safeUser.id);
+
+  await recordActivity({
+    actorId: safeUser.id,
+    action: ActivityActions.AUTH_REGISTERED,
+    entityType: ActivityEntityTypes.USER,
+    entityId: safeUser.id,
+    entityName: `User ${safeUser.id}`,
+    description: 'User registered',
+    metadata: { role: safeUser.role },
+  });
+
+  return {
+    user: safeUser,
+    accessToken,
+  };
 }
 
 export async function loginUser({ email, password }) {
@@ -44,10 +59,19 @@ export async function loginUser({ email, password }) {
   }
 
   const safeUser = toSafeUser(user);
+  const accessToken = createAccessToken(safeUser.id);
 
+  await recordActivity({
+    actorId: safeUser.id,
+    action: ActivityActions.AUTH_LOGGED_IN,
+    entityType: ActivityEntityTypes.USER,
+    entityId: safeUser.id,
+    entityName: `User ${safeUser.id}`,
+    description: 'User logged in',
+  });
   return {
     user: safeUser,
-    accessToken: createAccessToken(safeUser.id),
+    accessToken,
   };
 }
 

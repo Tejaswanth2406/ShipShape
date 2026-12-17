@@ -36,7 +36,11 @@ export async function getById(req, res) {
 }
 
 export async function update(req, res) {
-  const service = await serviceService.updateService(req.validatedParams.id, req.body);
+  const service = await serviceService.updateService(
+    req.validatedParams.id,
+    req.body,
+    req.user.id,
+  );
   if (!service) throw new ApiError(404, 'Service not found');
 
   res.status(200).json({
@@ -47,7 +51,7 @@ export async function update(req, res) {
 }
 
 export async function remove(req, res) {
-  const service = await serviceService.deleteService(req.validatedParams.id);
+  const service = await serviceService.deleteService(req.validatedParams.id, req.user.id);
   if (!service) throw new ApiError(404, 'Service not found');
 
   res.status(200).json({

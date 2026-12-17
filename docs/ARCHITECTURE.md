@@ -16,3 +16,26 @@ Controllers must not contain database business logic. Services own application r
 ## Backend modules
 
 The backend is organized by feature modules: auth, users, services, releases, incidents and activity.
+
+## Central activity timeline
+
+The Authentication, Services, Releases, and Incidents business services record
+supported events through `modules/activity/activity.service.js` after the
+corresponding operation succeeds. Controllers pass the authenticated user ID
+into business services; event actor identity is never read from request bodies.
+The Activity service validates the centralized action/entity catalog and
+sanitizes metadata with action-specific allowlists before inserting an
+`Activity` document.
+
+The Activity module exposes authenticated, read-only list and detail routes.
+It has no public creation, update, or deletion routes. Future modules should
+add an event to `activity.constants.js`, define its metadata allowlist, and call
+`recordActivity` from the module's business service only after persistence
+succeeds. Do not write Activity documents from controllers or copy credentials,
+tokens, secrets, free-text investigation notes, or resolution details into
+metadata.
+
+Domain writes and activity inserts are currently separate MongoDB writes; the
+application does not claim transaction-level atomicity or cryptographic
+tamper-proofing. Database administrators with direct database access can still
+alter activity records.
