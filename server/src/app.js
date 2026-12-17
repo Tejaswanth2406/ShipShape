@@ -1,0 +1,37 @@
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import { rateLimit } from 'express-rate-limit';
+import pinoHttp from 'pino-http';
+import { env } from './config/env.js';
+import { logger } from './config/logger.js';
+import healthRoutes from './routes/health.routes.js';
+import authRoutes from './modules/auth/auth.routes.js';
+import { notFound } from './middleware/notFound.js';
+import { errorHandler } from './middleware/errorHandler.js';
+
+export function createApp() {
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.use(helmet());
+  app.use(cors({
+    origin: env.CLIENT_URL,
+    credentials: true,
+  }));
+  app.use(rateLimit({
+    windowMs: 60 * 1000,
+    limit: 100,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+  }));
+  app.use(pinoHttp({ logger }));
+  app.use(express.json({ limit: '1mb' }));
+
+  app.use('/api/v1', healthRoutes);
+  app.use('/api/v1/auth', authRoutes);
+  app.use(notFound);
+  app.use(errorHandler);
+
+  return app;
+}
